@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Wiremit demo: send USD to a saved recipient." />
+    <title>Wiremit — Send money</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <span>Wiremit</span>
+      </a>
+      <span class="pill">USD transfers</span>
+    </header>
+
+    <main class="shell">
+      <section class="hero">
+        <p class="eyebrow">Demo account</p>
+        <h1>Send money, simply.</h1>
+        <p class="lede">
+          Transfer USD to a saved recipient. A 3% fee applies, with a minimum of
+          $2.00, and the recipient receives the full amount.
+        </p>
+      </section>
+
+      <div class="grid">
+        <section class="card" aria-labelledby="send-title">
+          <div class="card-head">
+            <h2 id="send-title">New transfer</h2>
+            <span id="balance" class="balance">—</span>
+          </div>
+
+          <form id="transfer-form" novalidate>
+            <div class="field">
+              <span class="field-label">From</span>
+              <div id="customer-name" class="readonly">Loading demo customer…</div>
+            </div>
+
+            <label class="field" for="recipient">
+              <span class="field-label">Recipient</span>
+              <select id="recipient" name="recipient" required>
+                <option value="">Loading recipients…</option>
+              </select>
+            </label>
+
+            <label class="field" for="amount">
+              <span class="field-label">Amount (USD)</span>
+              <span class="amount-wrap">
+                <span aria-hidden="true">$</span>
+                <input
+                  id="amount"
+                  name="amount"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  placeholder="0.00"
+                  required
+                />
+              </span>
+            </label>
+
+            <div class="summary" aria-live="polite">
+              <div><span>Fee (3%, min $2.00)</span><span id="fee">$0.00</span></div>
+              <div class="total"><span>Total</span><span id="total">$0.00</span></div>
+            </div>
+
+            <button id="submit" type="submit">Send transfer</button>
+            <p id="message" class="message" role="status"></p>
+          </form>
+
+          <p class="hint">Limits: $10.00 – $1,000.00. Fees shown here are a preview; the server calculates the final amount.</p>
+        </section>
+
+        <section class="card" aria-labelledby="recent-title">
+          <div class="card-head">
+            <h2 id="recent-title">Recent transfers</h2>
+            <button id="refresh" class="link" type="button">Refresh</button>
+          </div>
+          <div id="transfers" class="transfers">
+            <p class="empty">Loading…</p>
+          </div>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <span>Wiremit practical</span>
+        <span>API: <code>/api</code> · Health: <code>/health</code></span>
+      </footer>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
