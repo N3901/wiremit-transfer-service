@@ -25,12 +25,14 @@ function usd(cents) {
 }
 
 async function api(path, options = {}) {
+  const headers = { ...(options.headers ?? {}) };
+  if (options.body !== undefined) {
+    headers['content-type'] = 'application/json';
+  }
+
   const response = await fetch(path, {
     ...options,
-    headers: {
-      'content-type': 'application/json',
-      ...(options.headers ?? {}),
-    },
+    headers,
   });
 
   let body = null;
@@ -136,7 +138,16 @@ function renderTransfers(transfers) {
           </div>
           <div class="transfer-ref">
             <span class="status">${escapeHtml(transfer.status)}</span>
-            <code>${escapeHtml(transfer.reference)}</code>
+            <span class="transfer-actions">
+              <code>${escapeHtml(transfer.reference)}</code>
+              ${
+                transfer.status === 'PENDING'
+                  ? `<button class="cancel" type="button" data-cancel="${escapeHtml(
+                      transfer.id,
+                    )}">Cancel</button>`
+                  : ''
+              }
+            </span>
           </div>
         </article>`,
     )
@@ -164,6 +175,29 @@ async function refreshAll() {
 $('amount').addEventListener('input', updateSummary);
 $('refresh').addEventListener('click', () => {
   refreshAll().catch((error) => setMessage(error.message, 'error'));
+});
+
+// Cancel a PENDING transfer from the list. The server enforces the rule:
+// anything that is no longer PENDING returns 409.
+$('transfers').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-cancel]');
+  if (!button) {
+    return;
+  }
+
+  const id = button.getAttribute('data-cancel');
+  button.disabled = true;
+  button.textContent = 'Cancelling…';
+
+  try {
+    await api(`/api/transfers/${id}/cancel`, { method: 'PATCH' });
+    setMessage('Transfer cancelled.', 'success');
+    await refreshAll();
+  } catch (error) {
+    setMessage(error.message, 'error');
+    button.disabled = false;
+    button.textContent = 'Cancel';
+  }
 });
 
 $('transfer-form').addEventListener('submit', async (event) => {

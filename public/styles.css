@@ -349,6 +349,30 @@ button:disabled {
   border-top: 1px solid var(--line);
 }
 
+.transfer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cancel {
+  width: auto;
+  min-height: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 0.7rem;
+  font-weight: 750;
+  box-shadow: none;
+}
+
+.cancel:hover:not(:disabled) {
+  transform: none;
+  filter: brightness(0.97);
+}
+
 .muted {
   color: var(--muted);
   font-size: 0.76rem;
