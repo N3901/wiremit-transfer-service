@@ -85,11 +85,14 @@ function setMessage(text, kind = '') {
   message.className = kind ? `message ${kind}` : 'message';
 }
 
+let walletBalanceCents = 0;
+
 async function loadCustomer() {
   const { data } = await api(`/api/customers/${DEMO_CUSTOMER_ID}`);
 
+  walletBalanceCents = data.wallet.balanceCents;
   $('customer-name').textContent = `${data.name} · ${data.email}`;
-  $('balance').textContent = `${usd(data.wallet.balanceCents)} available`;
+  $('balance').textContent = `${usd(walletBalanceCents)} available`;
 }
 
 async function loadRecipients() {
@@ -141,12 +144,21 @@ function renderTransfers(transfers) {
 }
 
 async function loadTransfers() {
-  const { data } = await api(`/api/transfers?customerId=${DEMO_CUSTOMER_ID}&limit=10`);
-  renderTransfers(data);
+  const { data } = await api(`/api/customers/${DEMO_CUSTOMER_ID}/transfers`);
+
+  // The demo wallet is decorative: show what is left after transfers that
+  // still hold money (PENDING or PAID). Cancelled/failed ones are released.
+  const committed = data
+    .filter((transfer) => transfer.status === 'PENDING' || transfer.status === 'PAID')
+    .reduce((sum, transfer) => sum + transfer.totalCents, 0);
+
+  $('balance').textContent = `${usd(Math.max(0, walletBalanceCents - committed))} available`;
+  renderTransfers(data.slice(0, 10));
 }
 
 async function refreshAll() {
-  await Promise.all([loadCustomer(), loadRecipients(), loadTransfers()]);
+  await loadCustomer();
+  await Promise.all([loadRecipients(), loadTransfers()]);
 }
 
 $('amount').addEventListener('input', updateSummary);
@@ -193,9 +205,11 @@ $('transfer-form').addEventListener('submit', async (event) => {
     });
 
     setMessage(
-      `Sent ${usd(data.amountCents)} to ${data.recipient?.name ?? 'recipient'} — fee ${usd(
-        data.feeCents,
-      )}, total ${usd(data.totalCents)}. Reference ${data.reference}.`,
+      `Transfer ${data.reference} created with status ${data.status}: ${usd(
+        data.amountCents,
+      )} to ${data.recipient?.name ?? 'recipient'} — fee ${usd(data.feeCents)}, total ${usd(
+        data.totalCents,
+      )}.`,
       'success',
     );
 

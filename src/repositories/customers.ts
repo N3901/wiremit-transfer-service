@@ -12,7 +12,7 @@ const CUSTOMER_SELECT = `
          w.balance_cents,
          w.updated_at AS wallet_updated_at
   FROM customers c
-  JOIN wallets w ON w.customer_id = c.id
+  LEFT JOIN wallets w ON w.customer_id = c.id
 `;
 
 export async function findCustomerById(db: Db, id: string): Promise<CustomerRow | null> {

@@ -27,8 +27,8 @@ describe('transfers API', () => {
     fixtures = await seedCustomer(ctx.pool);
   });
 
-  const createTransfer = (payload: Record<string, unknown>) =>
-    ctx.app.inject({ method: 'POST', url: '/api/transfers', payload });
+  const createTransfer = (payload: Record<string, unknown>, url = '/transfers') =>
+    ctx.app.inject({ method: 'POST', url, payload });
 
   const transferCount = async (): Promise<number> => {
     const result = await ctx.pool.query<{ total: number }>(
@@ -37,7 +37,9 @@ describe('transfers API', () => {
     return result.rows[0]?.total ?? 0;
   };
 
-  it('creates a transfer, charges 3% and debits amount + fee', async () => {
+  it('creates a PENDING transfer and charges 3%', async () => {
+    const balanceBefore = await walletBalance(ctx.pool, fixtures.customerId);
+
     const response = await createTransfer({
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
@@ -46,9 +48,11 @@ describe('transfers API', () => {
 
     expect(response.statusCode).toBe(201);
 
-    const { data } = response.json();
+    const body = response.json();
+    const { data } = body;
+
     expect(data).toMatchObject({
-      status: 'completed',
+      status: 'PENDING',
       currency: 'USD',
       amount: '100.00',
       amountCents: 10_000,
@@ -66,9 +70,12 @@ describe('transfers API', () => {
       },
     });
     expect(data.reference).toMatch(/^WMT-[A-F0-9]{16}$/);
-    expect(response.headers.location).toBe(`/api/transfers/${data.id}`);
+    expect(response.headers.location).toBe(`/transfers/${data.id}`);
 
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_000_000 - 10_300);
+    // The brief models transfers, not wallets: creating a transfer must not
+    // change the demo balance.
+    expect(body.status).toBe('PENDING');
+    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(balanceBefore);
     expect(await transferCount()).toBe(1);
   });
 
@@ -85,7 +92,6 @@ describe('transfers API', () => {
       fee: '2.00',
       total: '12.00',
     });
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_000_000 - 1_200);
   });
 
   it('accepts the maximum amount and charges 3%', async () => {
@@ -103,7 +109,7 @@ describe('transfers API', () => {
     });
   });
 
-  it('accepts a numeric amount and seeds the fee from integer cents', async () => {
+  it('accepts a numeric amount and calculates the fee from integer cents', async () => {
     const response = await createTransfer({
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
@@ -118,20 +124,22 @@ describe('transfers API', () => {
     });
   });
 
-  it.each(['9.99', '1000.01'])(
-    'rejects out-of-range amount %s with 422',
-    async (amount) => {
+  it('rejects amounts outside USD 10.00-1,000.00 with 400', async () => {
+    for (const amount of ['9.99', '1000.01']) {
       const response = await createTransfer({
         customerId: fixtures.customerId,
         recipientId: fixtures.recipientId,
         amount,
       });
 
-      expect(response.statusCode).toBe(422);
-      expect(response.json()).toMatchObject({ error: { code: 'AMOUNT_OUT_OF_RANGE' } });
-      expect(await transferCount()).toBe(0);
-    },
-  );
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: { code: 'AMOUNT_OUT_OF_RANGE' },
+      });
+    }
+
+    expect(await transferCount()).toBe(0);
+  });
 
   it.each(['10.001', 'ten', '1e3', '1,000', '', '-10.00'])(
     'rejects malformed amount %j with 400',
@@ -153,7 +161,9 @@ describe('transfers API', () => {
       amount: '20.00',
     });
     expect(missingRecipient.statusCode).toBe(400);
-    expect(missingRecipient.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    expect(missingRecipient.json()).toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
 
     const badCustomerId = await createTransfer({
       customerId: 'not-a-uuid',
@@ -171,18 +181,18 @@ describe('transfers API', () => {
     expect(extraKey.statusCode).toBe(400);
   });
 
-  it('returns 404 for an unknown customer', async () => {
+  it('returns 400 for an unknown customer', async () => {
     const response = await createTransfer({
       customerId: randomUUID(),
       recipientId: fixtures.recipientId,
       amount: '20.00',
     });
 
-    expect(response.statusCode).toBe(404);
+    expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ error: { code: 'CUSTOMER_NOT_FOUND' } });
   });
 
-  it('returns 404 when the recipient belongs to another customer', async () => {
+  it('returns 400 when the recipient belongs to another customer', async () => {
     const other = await seedCustomer(ctx.pool, { email: 'other@example.com' });
 
     const response = await createTransfer({
@@ -191,33 +201,12 @@ describe('transfers API', () => {
       amount: '20.00',
     });
 
-    expect(response.statusCode).toBe(404);
+    expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ error: { code: 'RECIPIENT_NOT_FOUND' } });
     expect(await transferCount()).toBe(0);
   });
 
-  it('rejects a transfer when the wallet cannot cover amount + fee', async () => {
-    await resetDatabase(ctx.pool);
-    fixtures = await seedCustomer(ctx.pool, { balanceCents: 1_100 });
-
-    const response = await createTransfer({
-      customerId: fixtures.customerId,
-      recipientId: fixtures.recipientId,
-      amount: '10.00',
-    });
-
-    expect(response.statusCode).toBe(422);
-    expect(response.json()).toMatchObject({
-      error: {
-        code: 'INSUFFICIENT_FUNDS',
-        details: { required: '12.00', available: '11.00' },
-      },
-    });
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_100);
-    expect(await transferCount()).toBe(0);
-  });
-
-  it('replays a transfer for the same idempotency key without debiting twice', async () => {
+  it('replays a transfer for the same idempotency key', async () => {
     const payload = {
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
@@ -231,7 +220,6 @@ describe('transfers API', () => {
     expect(first.statusCode).toBe(201);
     expect(second.statusCode).toBe(200);
     expect(second.json().data.id).toBe(first.json().data.id);
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_000_000 - 10_300);
     expect(await transferCount()).toBe(1);
   });
 
@@ -248,8 +236,9 @@ describe('transfers API', () => {
     const mismatch = await createTransfer({ ...payload, amount: '200.00' });
 
     expect(mismatch.statusCode).toBe(409);
-    expect(mismatch.json()).toMatchObject({ error: { code: 'IDEMPOTENCY_KEY_REUSED' } });
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_000_000 - 10_300);
+    expect(mismatch.json()).toMatchObject({
+      error: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
     expect(await transferCount()).toBe(1);
   });
 
@@ -283,40 +272,18 @@ describe('transfers API', () => {
       idempotencyKey: 'race-key',
     };
 
-    const [first, second] = await Promise.all([createTransfer(payload), createTransfer(payload)]);
+    const [first, second] = await Promise.all([
+      createTransfer(payload),
+      createTransfer(payload),
+    ]);
     const statuses = [first.statusCode, second.statusCode].sort();
 
     expect(statuses).toEqual([200, 201]);
     expect(first.json().data.id).toBe(second.json().data.id);
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(1_000_000 - 10_300);
     expect(await transferCount()).toBe(1);
   });
 
-  it('row-locks the wallet so concurrent transfers cannot overspend', async () => {
-    await resetDatabase(ctx.pool);
-    fixtures = await seedCustomer(ctx.pool, { balanceCents: 1_200 });
-
-    const [first, second] = await Promise.all([
-      createTransfer({
-        customerId: fixtures.customerId,
-        recipientId: fixtures.recipientId,
-        amount: '10.00',
-        idempotencyKey: 'race-a',
-      }),
-      createTransfer({
-        customerId: fixtures.customerId,
-        recipientId: fixtures.recipientId,
-        amount: '10.00',
-        idempotencyKey: 'race-b',
-      }),
-    ]);
-
-    expect([first.statusCode, second.statusCode].sort()).toEqual([201, 422]);
-    expect(await walletBalance(ctx.pool, fixtures.customerId)).toBe(0);
-    expect(await transferCount()).toBe(1);
-  });
-
-  it('fetches a transfer by id', async () => {
+  it('fetches a transfer by id and serves the root alias', async () => {
     const created = await createTransfer({
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
@@ -324,43 +291,111 @@ describe('transfers API', () => {
     });
     const { id } = created.json().data;
 
-    const response = await ctx.app.inject({ method: 'GET', url: `/api/transfers/${id}` });
+    const response = await ctx.app.inject({ method: 'GET', url: `/transfers/${id}` });
 
     expect(response.statusCode).toBe(200);
     expect(response.json().data).toMatchObject({
       id,
+      status: 'PENDING',
       amount: '75.00',
       fee: '2.25',
       total: '77.25',
     });
+
+    const apiAlias = await ctx.app.inject({ method: 'GET', url: `/api/transfers/${id}` });
+    expect(apiAlias.statusCode).toBe(200);
+    expect(apiAlias.json().data.id).toBe(id);
   });
 
   it('returns 404 for an unknown transfer and 400 for a bad id', async () => {
     const unknown = await ctx.app.inject({
       method: 'GET',
-      url: `/api/transfers/${randomUUID()}`,
+      url: `/transfers/${randomUUID()}`,
     });
     expect(unknown.statusCode).toBe(404);
     expect(unknown.json()).toMatchObject({ error: { code: 'TRANSFER_NOT_FOUND' } });
 
     const malformed = await ctx.app.inject({
       method: 'GET',
-      url: '/api/transfers/nope',
+      url: '/transfers/nope',
     });
     expect(malformed.statusCode).toBe(400);
   });
 
-  it('lists a customer’s transfers newest first with pagination', async () => {
-    const first = await createTransfer({
+  it('cancels a PENDING transfer', async () => {
+    const created = await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '40.00',
+    });
+    const { id } = created.json().data;
+
+    const cancelled = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/transfers/${id}/cancel`,
+    });
+
+    expect(cancelled.statusCode).toBe(200);
+    expect(cancelled.json()).toMatchObject({ status: 'CANCELLED', data: { status: 'CANCELLED' } });
+
+    const stored = await ctx.pool.query<{ status: string }>(
+      'SELECT status FROM transfers WHERE id = $1',
+      [id],
+    );
+    expect(stored.rows[0]?.status).toBe('CANCELLED');
+  });
+
+  it('returns 409 when cancelling a transfer that is not PENDING', async () => {
+    const created = await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '40.00',
+    });
+    const { id } = created.json().data;
+
+    await ctx.pool.query(`UPDATE transfers SET status = 'PAID' WHERE id = $1`, [id]);
+
+    const response = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/transfers/${id}/cancel`,
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({
+      error: { code: 'TRANSFER_NOT_PENDING', details: { status: 'PAID' } },
+    });
+  });
+
+  it('returns 404 when cancelling an unknown transfer', async () => {
+    const response = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/transfers/${randomUUID()}/cancel`,
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ error: { code: 'TRANSFER_NOT_FOUND' } });
+  });
+
+  it('lists a customer’s transfers newest first', async () => {
+    const older = await createTransfer({
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
       amount: '10.00',
     });
-    const second = await createTransfer({
+    const newer = await createTransfer({
       customerId: fixtures.customerId,
       recipientId: fixtures.recipientId,
       amount: '20.00',
     });
+
+    await ctx.pool.query(
+      `UPDATE transfers SET created_at = now() - INTERVAL '2 hours' WHERE id = $1`,
+      [older.json().data.id],
+    );
+    await ctx.pool.query(
+      `UPDATE transfers SET created_at = now() - INTERVAL '1 hour' WHERE id = $1`,
+      [newer.json().data.id],
+    );
 
     const other = await seedCustomer(ctx.pool, { email: 'other@example.com' });
     await createTransfer({
@@ -371,49 +406,90 @@ describe('transfers API', () => {
 
     const response = await ctx.app.inject({
       method: 'GET',
-      url: `/api/transfers?customerId=${fixtures.customerId}`,
+      url: `/customers/${fixtures.customerId}/transfers`,
     });
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
-    expect(body.data).toHaveLength(2);
-    expect(body.pagination).toEqual({ limit: 20, offset: 0, total: 2 });
-    expect(body.data.map((transfer: { id: string }) => transfer.id).sort()).toEqual(
-      [first.json().data.id, second.json().data.id].sort(),
-    );
-
-    const page = await ctx.app.inject({
-      method: 'GET',
-      url: `/api/transfers?customerId=${fixtures.customerId}&limit=1&offset=0`,
-    });
-    expect(page.json().data).toHaveLength(1);
-    expect(page.json().pagination).toEqual({ limit: 1, offset: 0, total: 2 });
-
-    const pastEnd = await ctx.app.inject({
-      method: 'GET',
-      url: `/api/transfers?customerId=${fixtures.customerId}&limit=1&offset=2`,
-    });
-    expect(pastEnd.json().data).toHaveLength(0);
-    expect(pastEnd.json().pagination.total).toBe(2);
+    expect(body.count).toBe(2);
+    expect(body.data.map((transfer: { id: string }) => transfer.id)).toEqual([
+      newer.json().data.id,
+      older.json().data.id,
+    ]);
   });
 
-  it('validates list filters and unknown customers', async () => {
+  it('filters customer transfers by status', async () => {
+    const pending = await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '10.00',
+    });
+    const paid = await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '20.00',
+    });
+
+    await ctx.pool.query(`UPDATE transfers SET status = 'PAID' WHERE id = $1`, [
+      paid.json().data.id,
+    ]);
+
+    const pendingList = await ctx.app.inject({
+      method: 'GET',
+      url: `/customers/${fixtures.customerId}/transfers?status=PENDING`,
+    });
+    expect(pendingList.statusCode).toBe(200);
+    expect(pendingList.json().data).toHaveLength(1);
+    expect(pendingList.json().data[0].id).toBe(pending.json().data.id);
+
+    const paidList = await ctx.app.inject({
+      method: 'GET',
+      url: `/customers/${fixtures.customerId}/transfers?status=PAID`,
+    });
+    expect(paidList.statusCode).toBe(200);
+    expect(paidList.json().data).toHaveLength(1);
+    expect(paidList.json().data[0].id).toBe(paid.json().data.id);
+  });
+
+  it('validates the customer transfers route', async () => {
     const unknown = await ctx.app.inject({
       method: 'GET',
-      url: `/api/transfers?customerId=${randomUUID()}`,
+      url: `/customers/${randomUUID()}/transfers`,
     });
     expect(unknown.statusCode).toBe(404);
 
-    const badLimit = await ctx.app.inject({
+    const badStatus = await ctx.app.inject({
       method: 'GET',
-      url: `/api/transfers?customerId=${fixtures.customerId}&limit=101`,
+      url: `/customers/${fixtures.customerId}/transfers?status=DONE`,
     });
-    expect(badLimit.statusCode).toBe(400);
+    expect(badStatus.statusCode).toBe(400);
 
-    const badOffset = await ctx.app.inject({
+    const badId = await ctx.app.inject({
       method: 'GET',
-      url: `/api/transfers?customerId=${fixtures.customerId}&offset=-1`,
+      url: '/customers/not-a-uuid/transfers',
     });
-    expect(badOffset.statusCode).toBe(400);
+    expect(badId.statusCode).toBe(400);
+  });
+
+  it('keeps the paginated /transfers list working for the demo', async () => {
+    await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '10.00',
+    });
+    await createTransfer({
+      customerId: fixtures.customerId,
+      recipientId: fixtures.recipientId,
+      amount: '20.00',
+    });
+
+    const response = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/transfers?customerId=${fixtures.customerId}&limit=1&offset=0`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toHaveLength(1);
+    expect(response.json().pagination).toEqual({ limit: 1, offset: 0, total: 2 });
   });
 });

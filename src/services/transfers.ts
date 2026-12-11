@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { calculateFeeBreakdown } from '../domain/fee.js';
-import { formatCents } from '../domain/money.js';
 import { AppError } from '../errors.js';
 import { recipientBelongsToCustomer } from '../repositories/recipients.js';
-import { findTransferById, findTransferByKey } from '../repositories/transfers.js';
+import {
+  findTransferById,
+  findTransferByKey,
+  markTransferCancelled,
+} from '../repositories/transfers.js';
 import type { TransferRow } from '../types.js';
 
 export interface CreateTransferParams {
@@ -17,7 +20,6 @@ export interface CreateTransferParams {
 export interface CreateTransferResult {
   transfer: TransferRow;
   created: boolean;
-  remainingBalanceCents: number;
 }
 
 function newReference(): string {
@@ -27,14 +29,13 @@ function newReference(): string {
 
 /**
  * Create a transfer atomically:
- *   1. lock the customer's wallet row,
+ *   1. lock the customer row (serialises transfers for that customer),
  *   2. replay an existing transfer for the same idempotency key if present,
  *   3. verify the recipient belongs to the customer,
- *   4. check funds,
- *   5. insert the transfer and debit amount + fee.
+ *   4. insert the transfer as PENDING.
  *
- * The row lock means two concurrent requests cannot both spend the same
- * balance.
+ * The row lock means two concurrent retries with the same idempotency key see
+ * each other, so the unique key is never violated by a race.
  */
 export async function createTransfer(
   pool: Pool,
@@ -46,14 +47,12 @@ export async function createTransfer(
   try {
     await client.query('BEGIN');
 
-    const walletResult = await client.query<{ balance_cents: number }>(
-      'SELECT balance_cents FROM wallets WHERE customer_id = $1 FOR UPDATE',
-      [params.customerId],
-    );
-    const wallet = walletResult.rows[0];
+    const customer = await client.query('SELECT id FROM customers WHERE id = $1 FOR UPDATE', [
+      params.customerId,
+    ]);
 
-    if (!wallet) {
-      throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found.');
+    if ((customer.rowCount ?? 0) === 0) {
+      throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Customer not found for this transfer.');
     }
 
     if (params.idempotencyKey) {
@@ -74,11 +73,7 @@ export async function createTransfer(
         }
 
         await client.query('COMMIT');
-        return {
-          transfer: existing,
-          created: false,
-          remainingBalanceCents: wallet.balance_cents,
-        };
+        return { transfer: existing, created: false };
       }
     }
 
@@ -90,28 +85,17 @@ export async function createTransfer(
 
     if (!recipientBelongs) {
       throw new AppError(
-        404,
+        400,
         'RECIPIENT_NOT_FOUND',
         'Recipient not found for this customer.',
       );
     }
 
-    if (wallet.balance_cents < breakdown.totalCents) {
-      throw new AppError(
-        422,
-        'INSUFFICIENT_FUNDS',
-        'The wallet does not have enough funds for this transfer.',
-        {
-          required: formatCents(breakdown.totalCents),
-          available: formatCents(wallet.balance_cents),
-        },
-      );
-    }
-
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO transfers
-         (reference, customer_id, recipient_id, amount_cents, fee_cents, total_cents, idempotency_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+         (reference, customer_id, recipient_id, amount_cents, fee_cents, total_cents,
+          status, idempotency_key)
+       VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7)
        RETURNING id`,
       [
         newReference(),
@@ -129,18 +113,6 @@ export async function createTransfer(
       throw new Error('Transfer insert returned no id.');
     }
 
-    const updatedWallet = await client.query<{ balance_cents: number }>(
-      `UPDATE wallets
-       SET balance_cents = balance_cents - $2,
-           updated_at = now()
-       WHERE customer_id = $1
-       RETURNING balance_cents`,
-      [params.customerId, breakdown.totalCents],
-    );
-
-    const remainingBalanceCents =
-      updatedWallet.rows[0]?.balance_cents ?? wallet.balance_cents - breakdown.totalCents;
-
     const transfer = await findTransferById(client, transferId);
     if (!transfer) {
       throw new Error('Transfer could not be loaded after insert.');
@@ -148,7 +120,45 @@ export async function createTransfer(
 
     await client.query('COMMIT');
 
-    return { transfer, created: true, remainingBalanceCents };
+    return { transfer, created: true };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Cancel a transfer. Only PENDING transfers can be cancelled:
+ *   - unknown id  -> 404 TRANSFER_NOT_FOUND
+ *   - other status -> 409 TRANSFER_NOT_PENDING
+ */
+export async function cancelTransfer(pool: Pool, id: string): Promise<TransferRow> {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const cancelled = await markTransferCancelled(client, id);
+
+    if (!cancelled) {
+      const existing = await findTransferById(client, id);
+
+      if (!existing) {
+        throw new AppError(404, 'TRANSFER_NOT_FOUND', 'Transfer not found.');
+      }
+
+      throw new AppError(
+        409,
+        'TRANSFER_NOT_PENDING',
+        `Only PENDING transfers can be cancelled; this transfer is ${existing.status}.`,
+        { status: existing.status },
+      );
+    }
+
+    await client.query('COMMIT');
+    return cancelled;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw error;

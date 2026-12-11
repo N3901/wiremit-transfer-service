@@ -9,7 +9,11 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - ./db/init:/docker-entrypoint-initdb.d
+      # Loaded only on the first start of an empty volume. The API migrations
+      # are idempotent, so applying them again afterwards is safe.
+      - ./schema.sql:/docker-entrypoint-initdb.d/02-schema.sql:ro
+      - ./sample_data.sql:/docker-entrypoint-initdb.d/03-sample-data.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U wiremit -d wiremit"]
       interval: 5s

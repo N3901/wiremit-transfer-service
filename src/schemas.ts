@@ -28,6 +28,16 @@ export const createRecipientSchema = z
   })
   .strict();
 
+export const transferStatusSchema = z.enum([
+  'PENDING',
+  'PAID',
+  'FAILED',
+  'CANCELLED',
+]);
+
+/** Body for PATCH /transfers/:id/cancel - the id is in the path. */
+export const cancelTransferSchema = z.object({}).strict();
+
 export const createTransferSchema = z
   .object({
     customerId: uuidSchema,
@@ -42,6 +52,12 @@ export const listTransfersQuerySchema = z
     customerId: uuidSchema,
     limit: z.coerce.number().int().min(1).max(100).default(20),
     offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  })
+  .strict();
+
+export const customerTransfersQuerySchema = z
+  .object({
+    status: transferStatusSchema.optional(),
   })
   .strict();
 

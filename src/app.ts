@@ -100,6 +100,11 @@ export async function buildApp({
     { prefix: '/api' },
   );
 
+  // The brief uses paths such as POST /transfers and
+  // GET /customers/{id}/transfers, so expose the transfer routes at the root
+  // too. /api/... remains available for the demo page and existing clients.
+  await app.register(transferRoutes, { pool });
+
   app.setNotFoundHandler((request, reply) =>
     reply.code(404).send({
       error: {

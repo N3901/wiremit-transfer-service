@@ -1,14 +1,18 @@
 -- Wiremit transfer service: initial schema.
 -- Money is stored as integer cents. All timestamps are timezone-aware.
+--
+-- `wallets` is an extension used by the bundled demo page. The brief only
+-- requires customers, recipients and transfers; a transfer never depends on a
+-- wallet, so the API works for customers inserted directly with SQL.
 
-CREATE TABLE customers (
+CREATE TABLE IF NOT EXISTS customers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
   email TEXT NOT NULL UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE wallets (
+CREATE TABLE IF NOT EXISTS wallets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_id UUID NOT NULL UNIQUE REFERENCES customers (id) ON DELETE CASCADE,
   currency CHAR(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
@@ -17,7 +21,7 @@ CREATE TABLE wallets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE recipients (
+CREATE TABLE IF NOT EXISTS recipients (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_id UUID NOT NULL REFERENCES customers (id) ON DELETE CASCADE,
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -29,9 +33,9 @@ CREATE TABLE recipients (
   UNIQUE (id, customer_id)
 );
 
-CREATE INDEX recipients_customer_id_idx ON recipients (customer_id);
+CREATE INDEX IF NOT EXISTS recipients_customer_id_idx ON recipients (customer_id);
 
-CREATE TABLE transfers (
+CREATE TABLE IF NOT EXISTS transfers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   reference TEXT NOT NULL UNIQUE,
   customer_id UUID NOT NULL REFERENCES customers (id),
@@ -40,7 +44,8 @@ CREATE TABLE transfers (
   fee_cents INTEGER NOT NULL CHECK (fee_cents >= 200),
   total_cents INTEGER NOT NULL CHECK (total_cents = amount_cents + fee_cents),
   currency CHAR(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
-  status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'failed')),
+  status TEXT NOT NULL DEFAULT 'PENDING'
+    CHECK (status IN ('PENDING', 'PAID', 'FAILED', 'CANCELLED')),
   idempotency_key TEXT CHECK (
     idempotency_key IS NULL OR length(idempotency_key) BETWEEN 1 AND 255
   ),
@@ -54,7 +59,10 @@ CREATE TABLE transfers (
     REFERENCES recipients (id, customer_id)
 );
 
-CREATE INDEX transfers_customer_created_idx
+CREATE INDEX IF NOT EXISTS transfers_customer_created_idx
   ON transfers (customer_id, created_at DESC);
 
-CREATE INDEX transfers_recipient_id_idx ON transfers (recipient_id);
+CREATE INDEX IF NOT EXISTS transfers_recipient_id_idx ON transfers (recipient_id);
+
+CREATE INDEX IF NOT EXISTS transfers_status_created_idx
+  ON transfers (status, created_at);

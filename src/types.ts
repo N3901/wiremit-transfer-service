@@ -17,6 +17,8 @@ export interface RecipientRow {
   created_at: Date;
 }
 
+export type TransferStatus = 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED';
+
 export interface TransferRow {
   id: string;
   reference: string;
@@ -26,7 +28,7 @@ export interface TransferRow {
   fee_cents: number;
   total_cents: number;
   currency: string;
-  status: 'completed' | 'failed';
+  status: TransferStatus;
   idempotency_key: string | null;
   created_at: Date;
   recipient_name?: string | null;
